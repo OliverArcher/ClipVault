@@ -1,0 +1,38 @@
+# Gradle
+.gradle/
+build/
+.kotlin/
+captures/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Android Studio / local config
+local.properties
+key.properties
+keystore.properties
+*.jks
+*.keystore
+*.p12
+
+# APK / AAB outputs
+*.apk
+*.aab
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+hs_err_pid*
+
+# Test artifacts
+/app/build/
+/app/release/
+/app/debug/
+
+# ProGuard mapping (kept in repo for stacktraces; uncomment if you want to ignore)
+/app/build/outputs/mapping/
