@@ -20,8 +20,7 @@ plugins {
 
 android {
     namespace = "com.oliverarcher.clipvault"
-    compileSdk = 35
-    ndkVersion = "27.0.12077973"
+    compileSdk = 36
 
     signingConfigs {
         create("release") {
@@ -38,23 +37,10 @@ android {
         applicationId = "com.oliverarcher.clipvault"
         minSdk = 33
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.1"
+        versionCode = 5
+        versionName = "0.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk { abiFilters += "arm64-v8a" }
-        externalNativeBuild {
-            cmake {
-                arguments += listOf(
-                    "-DCMAKE_BUILD_TYPE=Release",
-                    "-DBUILD_SHARED_LIBS=ON",
-                    "-DGGML_NATIVE=OFF",
-                    "-DGGML_LLAMAFILE=ON",
-                    "-DLLAMA_CURL=OFF",
-                    "-DLLAMA_OPENSSL=OFF"
-                )
-            }
-        }
     }
 
     buildTypes {
@@ -89,16 +75,13 @@ android {
         jvmTarget = "17"
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 }
 
@@ -152,4 +135,9 @@ dependencies {
 
     // Splash Screen
     implementation("androidx.core:core-splashscreen:1.0.1")
+
+    // Unit Tests
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
 }

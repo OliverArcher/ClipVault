@@ -3,13 +3,14 @@ package com.oliverarcher.clipvault.sync
 import android.util.Log
 import at.bitfire.dav4jvm.DavCollection
 import at.bitfire.dav4jvm.DavResource
-import at.bitfire.dav4jvm.MultiResponseCallback
 import at.bitfire.dav4jvm.Property
 import at.bitfire.dav4jvm.Response
 import at.bitfire.dav4jvm.exception.NotFoundException
 import at.bitfire.dav4jvm.property.GetContentLength
 import at.bitfire.dav4jvm.property.GetETag
 import at.bitfire.dav4jvm.property.GetLastModified
+import com.oliverarcher.clipvault.data.settings.sanitizeSecret
+import kotlinx.coroutines.CompletableDeferred
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -17,20 +18,35 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.util.concurrent.TimeUnit
-import javax.inject.Inject
-import com.oliverarcher.clipvault.data.settings.sanitizeSecret
 
 private const val TAG = "WebDavClient"
 
 class WebDavClient {
 
+    @Volatile
     private var httpClient: OkHttpClient? = null
+
+    @Volatile
     private var baseUrl: String? = null
+
+    private val initialized = CompletableDeferred<Unit>()
 
     fun isConfigured(): Boolean = httpClient != null && baseUrl != null
 
+    suspend fun awaitInitialized() {
+        initialized.await()
+    }
+
     fun configure(url: String, user: String, password: String) {
-        baseUrl = url.trim().trimEnd('/')
+        val cleanUrl = url.trim().trimEnd('/')
+        if (cleanUrl.isBlank()) {
+            baseUrl = null
+            httpClient = null
+            initialized.complete(Unit)
+            Log.d(TAG, "Configuration cleared (blank URL)")
+            return
+        }
+        baseUrl = cleanUrl
         val cleanUser = user.trim()
         // 防御性：即使 SettingsRepository 写入时已清洗过，configure 这里再清洗一遍
         val cleanPwd = sanitizeSecret(password)
@@ -44,7 +60,6 @@ class WebDavClient {
             .authenticator(object : okhttp3.Authenticator {
                 override fun authenticate(route: okhttp3.Route?, response: okhttp3.Response): okhttp3.Request? {
                     if (response.request.header("Authorization") != null) return null
-                    // 如果服务器返回 401 challenge，用 Basic Auth 重试
                     val credential = okhttp3.Credentials.basic(cleanUser, cleanPwd)
                     return response.request.newBuilder()
                         .header("Authorization", credential)
@@ -52,7 +67,6 @@ class WebDavClient {
                 }
             })
             .addInterceptor { chain ->
-                // 预防性加 Basic Auth
                 val credential = okhttp3.Credentials.basic(cleanUser, cleanPwd)
                 val request = chain.request().newBuilder()
                     .header("Authorization", credential)
@@ -60,14 +74,20 @@ class WebDavClient {
                 chain.proceed(request)
             }
             .build()
-        Log.d(TAG, "Configured: baseUrl=$baseUrl")
+        initialized.complete(Unit)
     }
 
     data class RemoteFile(
         val name: String,
         val path: String,
         val lastModified: Long?,
-        val size: Long?
+        val size: Long?,
+        val etag: String? = null
+    )
+
+    data class UploadTextResult(
+        val success: Boolean,
+        val etag: String? = null
     )
 
     /**
@@ -119,12 +139,16 @@ class WebDavClient {
                     if (name.isNotEmpty()) {
                         val lastModified = response.get(GetLastModified::class.java)?.lastModified
                         val size = response.get(GetContentLength::class.java)?.contentLength
-                        results.add(RemoteFile(
-                            name = name,
-                            path = response.href.encodedPath,
-                            lastModified = lastModified,
-                            size = size
-                        ))
+                        val etag = normalizeEtag(response.get(GetETag::class.java)?.eTag)
+                        results.add(
+                            RemoteFile(
+                                name = name,
+                                path = response.href.encodedPath,
+                                lastModified = lastModified,
+                                size = size,
+                                etag = etag
+                            )
+                        )
                     }
                 }
             }
@@ -154,16 +178,24 @@ class WebDavClient {
         }
     }
 
-    fun uploadText(text: String, remotePath: String): Boolean {
-        val client = httpClient ?: return false
+    fun uploadText(text: String, remotePath: String): UploadTextResult {
+        val client = httpClient ?: return UploadTextResult(false)
         val url = "$baseUrl/${remotePath.trim('/')}".toHttpUrl()
         val resource = DavResource(client, url)
         return try {
-            resource.put(text.toRequestBody("application/json; charset=utf-8".toMediaType()), "application/json", null, false) { }
-            true
+            var etag: String? = null
+            resource.put(
+                text.toRequestBody("application/json; charset=utf-8".toMediaType()),
+                "application/json",
+                null,
+                false
+            ) { response ->
+                etag = normalizeEtag(response.header("ETag"))
+            }
+            UploadTextResult(success = true, etag = etag)
         } catch (e: Exception) {
             Log.e(TAG, "uploadText failed: $remotePath", e)
-            false
+            UploadTextResult(false)
         }
     }
 
@@ -227,7 +259,7 @@ class WebDavClient {
     }
 
     /**
-     * 确保远端目录存在。返回 Pair(success, message)。
+     * 确保远端目录存在。
      */
     fun ensureDirectory(dirPath: String): Boolean {
         val client = httpClient ?: return false
@@ -238,7 +270,6 @@ class WebDavClient {
             Log.d(TAG, "Created directory: $dirPath")
             true
         } catch (e: at.bitfire.dav4jvm.exception.HttpException) {
-            // 405 Method Not Allowed = 目录已存在
             if (e.code == 405) {
                 Log.d(TAG, "Directory exists: $dirPath")
                 true
@@ -251,4 +282,7 @@ class WebDavClient {
             false
         }
     }
+
+    private fun normalizeEtag(raw: String?): String? =
+        raw?.trim()?.removePrefix("W/")?.trim('"')?.takeIf { it.isNotEmpty() }
 }

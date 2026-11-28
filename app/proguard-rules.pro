@@ -13,6 +13,3 @@
 
 # Coil
 -keep class coil.** { *; }
-
-# JNI 符号由包名与类名绑定，release 不可改名。
--keep class com.example.minicpm_v_demo.LlamaEngine { *; }

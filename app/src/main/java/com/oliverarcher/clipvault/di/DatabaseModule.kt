@@ -90,6 +90,23 @@ object DatabaseModule {
         }
     }
 
+    /**
+     * v4 → v5：
+     * - 记录云端识别失败原因 (aiError)
+     * - 记录元数据时间戳 (metadataUpdatedAt) 与远端 sidecar ETag (remoteJsonEtag)
+     * - 清洗历史 LOCAL 来源并迁移 tag 分隔符为不可见 Unit Separator (\u001F)
+     */
+    private val MIGRATION_4_5 = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE images ADD COLUMN aiError TEXT")
+            db.execSQL("ALTER TABLE images ADD COLUMN metadataUpdatedAt INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE images ADD COLUMN remoteJsonEtag TEXT")
+            db.execSQL("UPDATE images SET metadataUpdatedAt = COALESCE(aiProcessedAt, collectedAt)")
+            db.execSQL("UPDATE images SET aiSource = NULL WHERE aiSource = 'LOCAL'")
+            db.execSQL("UPDATE images SET tags = REPLACE(tags, ',', char(31)) WHERE tags != '' AND instr(tags, char(31)) = 0")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): AppDatabase {
@@ -98,7 +115,7 @@ object DatabaseModule {
             AppDatabase::class.java,
             "smartclip.db"
         )
-            .addMigrations(MIGRATION_3_4)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
             // 末尾兜底：未识别的旧版本路径才销毁表重建。
             .fallbackToDestructiveMigration()
             .build()

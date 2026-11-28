@@ -1,9 +1,14 @@
 package com.oliverarcher.clipvault.ui.settings
 
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -11,10 +16,26 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -22,6 +43,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.oliverarcher.clipvault.ui.theme.ClipVaultTextFieldShape
+import com.oliverarcher.clipvault.ui.theme.clipVaultTextFieldColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -35,14 +58,7 @@ fun SettingsScreen(
     val cloudApiUrl by viewModel.cloudApiUrl.collectAsStateWithLifecycle()
     val cloudApiKey by viewModel.cloudApiKey.collectAsStateWithLifecycle()
     val cloudModel by viewModel.cloudModel.collectAsStateWithLifecycle()
-    val modelStatus by viewModel.modelStatus.collectAsStateWithLifecycle()
 
-    val llmPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { viewModel.importModel(it) }
-    }
-    val mmprojPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { viewModel.importModel(it) }
-    }
     val webDavTestResult by viewModel.webDavTestResult.collectAsStateWithLifecycle()
     val apiTestResult by viewModel.apiTestResult.collectAsStateWithLifecycle()
     val syncResult by viewModel.syncResult.collectAsStateWithLifecycle()
@@ -84,11 +100,9 @@ fun SettingsScreen(
                 label = { Text("服务器地址") },
                 placeholder = { Text("https://example.com/dav") },
                 singleLine = true,
-                shape = com.oliverarcher.clipvault.ui.theme.ClipVaultTextFieldShape,
-                colors = com.oliverarcher.clipvault.ui.theme.clipVaultTextFieldColors(),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                    imeAction = ImeAction.Next
-                ),
+                shape = ClipVaultTextFieldShape,
+                colors = clipVaultTextFieldColors(),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 modifier = Modifier.fillMaxWidth()
             )
             TextField(
@@ -96,11 +110,9 @@ fun SettingsScreen(
                 onValueChange = viewModel::setWebDavUser,
                 label = { Text("用户名") },
                 singleLine = true,
-                shape = com.oliverarcher.clipvault.ui.theme.ClipVaultTextFieldShape,
-                colors = com.oliverarcher.clipvault.ui.theme.clipVaultTextFieldColors(),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                    imeAction = ImeAction.Next
-                ),
+                shape = ClipVaultTextFieldShape,
+                colors = clipVaultTextFieldColors(),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 modifier = Modifier.fillMaxWidth()
             )
             TextField(
@@ -109,7 +121,7 @@ fun SettingsScreen(
                 label = { Text("密码") },
                 singleLine = true,
                 visualTransformation = if (webDavPwdVisible) VisualTransformation.None
-                    else PasswordVisualTransformation(),
+                else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(onClick = { webDavPwdVisible = !webDavPwdVisible }) {
                         Icon(
@@ -119,9 +131,9 @@ fun SettingsScreen(
                         )
                     }
                 },
-                shape = com.oliverarcher.clipvault.ui.theme.ClipVaultTextFieldShape,
-                colors = com.oliverarcher.clipvault.ui.theme.clipVaultTextFieldColors(),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                shape = ClipVaultTextFieldShape,
+                colors = clipVaultTextFieldColors(),
+                keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
                     imeAction = ImeAction.Done
                 ),
@@ -143,19 +155,25 @@ fun SettingsScreen(
             }
 
             webDavTestResult?.let { msg ->
-                Text(msg, style = MaterialTheme.typography.bodySmall,
+                Text(
+                    msg,
+                    style = MaterialTheme.typography.bodySmall,
                     color = if (msg.startsWith("连接成功")) MaterialTheme.colorScheme.primary
-                           else MaterialTheme.colorScheme.error)
+                    else MaterialTheme.colorScheme.error
+                )
             }
 
             syncResult?.let { msg ->
-                Text("同步结果: $msg", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary)
+                Text(
+                    "同步结果: $msg",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
 
             HorizontalDivider()
 
-            // ===== AI API =====
+            // ===== 云端 AI API =====
             SectionHeader("云端 AI API", Icons.Filled.Psychology)
 
             TextField(
@@ -164,11 +182,9 @@ fun SettingsScreen(
                 label = { Text("API 地址") },
                 placeholder = { Text("http://192.168.1.x:8000，v1 会自动补全") },
                 singleLine = true,
-                shape = com.oliverarcher.clipvault.ui.theme.ClipVaultTextFieldShape,
-                colors = com.oliverarcher.clipvault.ui.theme.clipVaultTextFieldColors(),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                    imeAction = ImeAction.Next
-                ),
+                shape = ClipVaultTextFieldShape,
+                colors = clipVaultTextFieldColors(),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 modifier = Modifier.fillMaxWidth()
             )
             TextField(
@@ -177,7 +193,7 @@ fun SettingsScreen(
                 label = { Text("API Key") },
                 singleLine = true,
                 visualTransformation = if (apiKeyVisible) VisualTransformation.None
-                    else PasswordVisualTransformation(),
+                else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
                         Icon(
@@ -187,9 +203,9 @@ fun SettingsScreen(
                         )
                     }
                 },
-                shape = com.oliverarcher.clipvault.ui.theme.ClipVaultTextFieldShape,
-                colors = com.oliverarcher.clipvault.ui.theme.clipVaultTextFieldColors(),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                shape = ClipVaultTextFieldShape,
+                colors = clipVaultTextFieldColors(),
+                keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
                     imeAction = ImeAction.Next
                 ),
@@ -201,11 +217,9 @@ fun SettingsScreen(
                 label = { Text("模型名称") },
                 placeholder = { Text("mimo-v2.5 / qwen3-vl") },
                 singleLine = true,
-                shape = com.oliverarcher.clipvault.ui.theme.ClipVaultTextFieldShape,
-                colors = com.oliverarcher.clipvault.ui.theme.clipVaultTextFieldColors(),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                    imeAction = ImeAction.Done
-                ),
+                shape = ClipVaultTextFieldShape,
+                colors = clipVaultTextFieldColors(),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -218,35 +232,12 @@ fun SettingsScreen(
             ) { Text("保存并测试") }
 
             apiTestResult?.let { msg ->
-                Text(msg, style = MaterialTheme.typography.bodySmall,
+                Text(
+                    msg,
+                    style = MaterialTheme.typography.bodySmall,
                     color = if (msg.startsWith("连接成功")) MaterialTheme.colorScheme.primary
-                           else MaterialTheme.colorScheme.error)
-            }
-
-            HorizontalDivider()
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionHeader("端侧 AI 模型", Icons.Filled.Psychology)
-                ModelFileButton(
-                    label = "语言模型",
-                    modelName = "MiniCPM-V-4_6-Q4_K_M",
-                    sizeText = "504M",
-                    ready = modelStatus.llmReady,
-                    enabled = !modelStatus.importing,
-                    onClick = { llmPicker.launch(arrayOf("*/*")) }
+                    else MaterialTheme.colorScheme.error
                 )
-                ModelFileButton(
-                    label = "视觉投影器",
-                    modelName = "mmproj-model-f16",
-                    sizeText = "1.03G",
-                    ready = modelStatus.mmprojReady,
-                    enabled = !modelStatus.importing,
-                    onClick = { mmprojPicker.launch(arrayOf("*/*")) }
-                )
-                if (modelStatus.importing) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                modelStatus.error?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                }
             }
 
             HorizontalDivider()
@@ -262,38 +253,21 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun ModelFileButton(
-    label: String,
-    modelName: String,
-    sizeText: String,
-    ready: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit
-) {
-    OutlinedButton(
-        onClick = onClick,
-        enabled = enabled,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Text("$label  $modelName", style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1, modifier = Modifier.weight(1f))
-        Text("$sizeText  ${if (ready) "就绪" else "未就绪"}",
-            style = MaterialTheme.typography.labelMedium,
-            color = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun SectionHeader(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector) {
+private fun SectionHeader(title: String, icon: ImageVector) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Icon(icon, contentDescription = null,
+        Icon(
+            icon,
+            contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp))
-        Text(title, style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.primary)
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary
+        )
     }
 }

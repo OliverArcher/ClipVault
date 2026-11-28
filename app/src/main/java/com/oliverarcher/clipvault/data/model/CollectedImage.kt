@@ -1,12 +1,12 @@
 package com.oliverarcher.clipvault.data.model
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
-import androidx.room.TypeConverters
 
 enum class SyncStatus { LOCAL_ONLY, SYNCING, SYNCED, FAILED }
 enum class AiStatus { PENDING, PROCESSING, DONE, FAILED }
-enum class AiSource { LOCAL, CLOUD }
+enum class AiSource { CLOUD }
 
 /**
  * 收集的图片实体。数据库是唯一真相源。
@@ -39,6 +39,11 @@ data class CollectedImage(
     val aiProcessedAt: Long?,
 
     // 隐私：true 表示该图片不出现在主页与 Pager 中，仅在「隐私」分类可见。
-    // 不做加密或文件级保护，只是显示开关；用户自行保证在 AI 处理结束之后再迁移。
     val isPrivate: Boolean = false,
+
+    // v5 新增：云端识别失败原因、元数据最后更新时间（双机合并基准）、远端 JSON ETag（增量跳过依据）
+    val aiError: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val metadataUpdatedAt: Long = 0L,
+    val remoteJsonEtag: String? = null,
 )

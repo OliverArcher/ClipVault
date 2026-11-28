@@ -2,6 +2,7 @@
 .gradle/
 build/
 .kotlin/
+.cxx/
 captures/
 
 # IDE

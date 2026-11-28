@@ -24,9 +24,9 @@ interface ImageDao {
     @Query("SELECT * FROM images WHERE isPrivate = 1 ORDER BY collectedAt DESC")
     fun observePrivate(): Flow<List<CollectedImage>>
 
-    /** 批量切换隐私标记；用于多选「移到隐私」或「移回主页」。 */
-    @Query("UPDATE images SET isPrivate = :value WHERE id IN (:ids)")
-    suspend fun setPrivacy(ids: List<String>, value: Boolean)
+    /** 批量切换隐私标记并更新元数据时间戳，确保隐私变化可随 WebDAV 同步到另一台设备。 */
+    @Query("UPDATE images SET isPrivate = :value, metadataUpdatedAt = :updatedAt, syncStatus = 'LOCAL_ONLY' WHERE id IN (:ids)")
+    suspend fun setPrivacy(ids: List<String>, value: Boolean, updatedAt: Long)
 
     @Query("SELECT * FROM images WHERE id = :id")
     fun observeById(id: String): Flow<CollectedImage?>
@@ -84,31 +84,28 @@ interface ImageDao {
     @Query("SELECT COUNT(*) FROM images WHERE aiStatus IN ('PENDING', 'PROCESSING')")
     fun observeAiPendingCount(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM images WHERE aiStatus = 'FAILED' AND tags = ''")
+    @Query("SELECT COUNT(*) FROM images WHERE aiStatus = 'FAILED'")
     fun observeAiFailedCount(): Flow<Int>
+
+    @Query("SELECT aiError FROM images WHERE aiStatus = 'FAILED' AND aiError IS NOT NULL ORDER BY collectedAt DESC LIMIT 1")
+    fun observeLastAiError(): Flow<String?>
 
     @Query("SELECT COUNT(*) FROM images WHERE aiStatus = 'DONE'")
     fun observeAiDoneCount(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM images WHERE aiStatus = 'PROCESSING' AND aiSource = 'LOCAL'")
-    fun observeLocalAiProcessingCount(): Flow<Int>
-
-    @Query("SELECT * FROM images WHERE tags = '' AND aiStatus IN ('PENDING', 'FAILED') ORDER BY collectedAt ASC")
-    suspend fun getLocalFallbackCandidates(): List<CollectedImage>
-
     /** 原子抢占：PENDING → PROCESSING，affected rows=1 才说明抢到了 */
-    @Query("UPDATE images SET aiStatus = 'PROCESSING' WHERE id = :id AND aiStatus = 'PENDING'")
+    @Query("UPDATE images SET aiStatus = 'PROCESSING', aiError = NULL WHERE id = :id AND aiStatus = 'PENDING'")
     suspend fun claimAi(id: String): Int
-
-    @Query("UPDATE images SET aiStatus = 'PROCESSING', aiSource = 'LOCAL' WHERE id = :id AND tags = '' AND aiStatus IN ('PENDING', 'FAILED')")
-    suspend fun claimLocalAi(id: String): Int
 
     /** 恢复中断卡住的 PROCESSING（app 被杀/前次处理没写完） */
     @Query("UPDATE images SET aiStatus = 'PENDING' WHERE aiStatus = 'PROCESSING'")
     suspend fun recoverStuckProcessing()
 
-    @Query("UPDATE images SET aiStatus = 'PENDING', aiSource = NULL WHERE aiStatus = 'FAILED' AND tags = ''")
+    @Query("UPDATE images SET aiStatus = 'PENDING', aiSource = NULL, aiError = NULL WHERE aiStatus = 'FAILED'")
     suspend fun retryFailedAi()
+
+    @Query("UPDATE images SET aiStatus = 'PENDING', aiSource = NULL, aiError = NULL WHERE id = :id AND aiStatus != 'PROCESSING'")
+    suspend fun retryAiForImage(id: String)
 
     @Query("SELECT * FROM images WHERE syncStatus != 'SYNCED' ORDER BY collectedAt ASC")
     suspend fun getPendingSync(): List<CollectedImage>

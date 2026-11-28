@@ -31,7 +31,7 @@ class ImageRepository @Inject constructor(
 
     suspend fun setPrivacy(ids: Collection<String>, value: Boolean) {
         if (ids.isEmpty()) return
-        dao.setPrivacy(ids.toList(), value)
+        dao.setPrivacy(ids.toList(), value, System.currentTimeMillis())
     }
 
     fun search(query: String): Flow<List<CollectedImage>> = dao.search(query)
@@ -77,6 +77,18 @@ class ImageRepository @Inject constructor(
         images.size
     }
 
+    /**
+     * 仅清理本地记录与文件，不写入云端删除墓碑（用于消费云端删除台账）。
+     */
+    suspend fun deleteLocalOnly(image: CollectedImage): Boolean = withContext(Dispatchers.IO) {
+        dao.delete(image.id)
+        if (!dao.hasLiveImageAtPath(image.relativePath)) {
+            deleteLocalFile(image.relativePath)
+        }
+        Log.d("ImageRepository", "Local-only delete applied from cloud ledger: ${image.id.take(8)}")
+        true
+    }
+
     suspend fun getPendingRemoteDeletions(): List<PendingRemoteDeletion> =
         dao.getPendingRemoteDeletions()
 
@@ -118,18 +130,16 @@ class ImageRepository @Inject constructor(
 
     fun observeAiFailedCount(): Flow<Int> = dao.observeAiFailedCount()
 
-    fun observeLocalAiProcessingCount(): Flow<Int> = dao.observeLocalAiProcessingCount()
-
-    suspend fun getLocalFallbackCandidates(): List<CollectedImage> = dao.getLocalFallbackCandidates()
+    fun observeLastAiError(): Flow<String?> = dao.observeLastAiError()
 
     /** @return true 表示成功抢占这张图的处理权 */
     suspend fun claimAiProcessing(id: String): Boolean = dao.claimAi(id) == 1
 
-    suspend fun claimLocalAiProcessing(id: String): Boolean = dao.claimLocalAi(id) == 1
-
     suspend fun recoverStuckProcessing() = dao.recoverStuckProcessing()
 
     suspend fun retryFailedAi() = dao.retryFailedAi()
+
+    suspend fun retryAiForImage(id: String) = dao.retryAiForImage(id)
 
     suspend fun getPendingSync(): List<CollectedImage> = dao.getPendingSync()
 }

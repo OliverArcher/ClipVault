@@ -11,24 +11,21 @@ import dagger.assisted.AssistedInject
 private const val TAG = "AiWorker"
 
 /**
- * 后台触发器：app 在后台时由 WorkManager 调度，
- * 负责拉起 AiProcessingService（FGS 有 WorkManager 启动豁免）执行实际处理。
+ * 后台 AI 队列补跑任务：直接在 WorkManager 协程内运行 [AiQueueRunner]，
+ * 避免 Android 14+ 后台拉起 dataSync 前台服务被系统限制。
  */
 @HiltWorker
 class AiProcessingWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
-    private val cloudClient: CloudVlmClient
+    private val queueRunner: AiQueueRunner
 ) : CoroutineWorker(appContext, params) {
 
-    private val ctx: Context = appContext
-
     override suspend fun doWork(): Result {
-        if (!cloudClient.isConfigured()) {
+        val summary = queueRunner.run()
+        if (!summary.configured) {
             Log.d(TAG, "cloud API not configured, skip")
-            return Result.success()
         }
-        AiProcessingService.start(ctx)
         return Result.success()
     }
 

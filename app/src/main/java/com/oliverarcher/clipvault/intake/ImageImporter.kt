@@ -18,7 +18,6 @@ import javax.inject.Singleton
 
 /**
  * 分享接收与系统拖入共用的图片导入器：计算 hash、去重、复制到私有目录并写 Room。
- * 不负责 MediaStore 原图删除；只有 ShareReceiverActivity 的显式分享流程会弹系统删除确认。
  */
 @Singleton
 class ImageImporter @Inject constructor(
@@ -28,7 +27,9 @@ class ImageImporter @Inject constructor(
     data class Result(
         val saved: Int,
         val duplicates: Int,
-        val failed: Int
+        val failed: Int,
+        val savedIds: List<String> = emptyList(),
+        val mediaStoreUris: List<Uri> = emptyList()
     )
 
     suspend fun importUris(
@@ -39,6 +40,8 @@ class ImageImporter @Inject constructor(
         var saved = 0
         var duplicates = 0
         var failed = 0
+        val savedIds = mutableListOf<String>()
+        val mediaStoreUris = mutableListOf<Uri>()
 
         uris.distinct().forEach { uri ->
             try {
@@ -61,34 +64,45 @@ class ImageImporter @Inject constructor(
                     failed++
                     return@forEach
                 }
-                repo.insert(
-                    CollectedImage(
-                        id = UUID.randomUUID().toString(),
-                        fileName = stored.fileName,
-                        relativePath = stored.relativePath,
-                        fileHash = hash,
-                        mimeType = stored.mimeType,
-                        collectedAt = System.currentTimeMillis(),
-                        sourcePackage = sourcePackage,
-                        sourceDeleted = false,
-                        originalName = FileUtils.getOriginalName(resolver, uri),
-                        syncStatus = SyncStatus.LOCAL_ONLY,
-                        lastSyncedAt = null,
-                        aiStatus = AiStatus.PENDING,
-                        aiSource = null,
-                        tags = emptyList(),
-                        ocrText = null,
-                        aiProcessedAt = null,
-                        isPrivate = false
-                    )
+                val now = System.currentTimeMillis()
+                val image = CollectedImage(
+                    id = UUID.randomUUID().toString(),
+                    fileName = stored.fileName,
+                    relativePath = stored.relativePath,
+                    fileHash = hash,
+                    mimeType = stored.mimeType,
+                    collectedAt = now,
+                    sourcePackage = sourcePackage,
+                    sourceDeleted = false,
+                    originalName = FileUtils.getOriginalName(resolver, uri),
+                    syncStatus = SyncStatus.LOCAL_ONLY,
+                    lastSyncedAt = null,
+                    aiStatus = AiStatus.PENDING,
+                    aiSource = null,
+                    tags = emptyList(),
+                    ocrText = null,
+                    aiProcessedAt = null,
+                    isPrivate = false,
+                    metadataUpdatedAt = now
                 )
+                repo.insert(image)
+                savedIds.add(image.id)
+                if (FileUtils.isFromMediaStore(uri)) {
+                    mediaStoreUris.add(uri)
+                }
                 saved++
             } catch (e: Exception) {
                 Log.e(TAG, "drag/share import failed: $uri", e)
                 failed++
             }
         }
-        Result(saved, duplicates, failed)
+        Result(
+            saved = saved,
+            duplicates = duplicates,
+            failed = failed,
+            savedIds = savedIds,
+            mediaStoreUris = mediaStoreUris
+        )
     }
 
     private companion object {

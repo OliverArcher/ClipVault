@@ -119,7 +119,12 @@ fun AppNavigation(navController: NavHostController = rememberNavController()) {
                         navController.navigate(detailRoute(imageId, scope = "public"))
                     },
                     onSearchClick = { navController.navigate(ROUTE_SEARCH) },
-                    onMenuClick = { scope.launch { drawerState.open() } }
+                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onNavigateToSettings = {
+                        navController.navigate(Screen.Settings.route) {
+                            launchSingleTop = true
+                        }
+                    }
                 )
             }
             composable(Screen.Privacy.route) {
@@ -132,9 +137,9 @@ fun AppNavigation(navController: NavHostController = rememberNavController()) {
             }
             composable(ROUTE_SEARCH) { sourceEntry ->
                 SearchScreen(
-                    onImageClick = { imageId ->
-                        // 从搜索进入的图按当前来源默认走公开作用域（搜索结果两条都按公开处理）
-                        navController.navigate(detailRoute(imageId, scope = "public"))
+                    onImageClick = { imageId, isPrivate ->
+                        val targetScope = if (isPrivate) "private" else "public"
+                        navController.navigate(detailRoute(imageId, scope = targetScope))
                     },
                     onBack = { popFromEntry(sourceEntry) }
                 )
@@ -154,14 +159,7 @@ fun AppNavigation(navController: NavHostController = rememberNavController()) {
                 ImageDetailScreen(
                     imageId = imageId,
                     scope = detailScope,
-                    onBack = { popFromEntry(backStackEntry) },
-                    onSwipeTo = { newId ->
-                        val targetScope = if (detailScope == DetailScope.Private) "private" else "public"
-                        navController.navigate(detailRoute(newId, scope = targetScope)) {
-                            popUpTo(Screen.Gallery.route) { saveState = true }
-                            launchSingleTop = true
-                        }
-                    }
+                    onBack = { popFromEntry(backStackEntry) }
                 )
             }
             composable(Screen.Settings.route) { sourceEntry ->

@@ -9,16 +9,25 @@ import com.oliverarcher.clipvault.data.model.PendingRemoteDeletion
 
 class Converters {
     @TypeConverter
-    fun tagsToString(tags: List<String>): String = tags.joinToString(",")
+    fun tagsToString(tags: List<String>): String =
+        tags.asSequence()
+            .map { it.replace(TAG_SEPARATOR, " ").trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(TAG_SEPARATOR)
 
     @TypeConverter
     fun stringToTags(value: String): List<String> =
-        if (value.isEmpty()) emptyList() else value.split(",")
+        if (value.isEmpty()) emptyList()
+        else value.split(TAG_SEPARATOR).map { it.trim() }.filter { it.isNotEmpty() }
+
+    companion object {
+        const val TAG_SEPARATOR = "\u001F"
+    }
 }
 
 @Database(
     entities = [CollectedImage::class, PendingRemoteDeletion::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(Converters::class)

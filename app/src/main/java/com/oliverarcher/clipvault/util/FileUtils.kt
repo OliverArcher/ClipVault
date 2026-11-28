@@ -102,14 +102,6 @@ object FileUtils {
         )
     }
 
-    /**
-     * 删除文件。传入 relativePath（相对于 filesDir）。
-     */
-    fun deleteFile(relativePath: String): Boolean {
-        // 此方法需要 context，改为在 Repository 中直接用 File 删除
-        return true
-    }
-
     fun deleteFile(context: android.content.Context, relativePath: String): Boolean {
         return try {
             java.io.File(context.filesDir, relativePath).delete()

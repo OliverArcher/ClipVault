@@ -10,137 +10,71 @@ import android.content.Intent
 import android.os.IBinder
 import android.util.Log
 import com.oliverarcher.clipvault.R
-import com.oliverarcher.clipvault.data.model.AiSource
-import com.oliverarcher.clipvault.data.model.AiStatus
-import com.oliverarcher.clipvault.data.repository.ImageRepository
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
 import javax.inject.Inject
 
 private const val TAG = "AiService"
 
 /**
- * AI 处理前台服务：带常驻通知保活。
- *
- * - 前台触发：收藏完成 / 设置页保存 / 画廊点按指示器
- * - 后台触发：WorkManager Worker（有 FGS 启动豁免）
- * - 处理循环：claim → 云端 VLM → 写库，单张失败不中断，整批连续两轮失败才放弃
+ * AI 处理前台服务：带常驻通知保活，具体调度委托给 [AiQueueRunner]。
  */
 @AndroidEntryPoint
 class AiProcessingService : Service() {
 
     @Inject
-    lateinit var repo: ImageRepository
-
-    @Inject
-    lateinit var cloudClient: CloudVlmClient
+    lateinit var queueRunner: AiQueueRunner
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var started = false
+    private var processingJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
-        if (started) return
-        started = true
-        scope.launch { runQueue() }
+        startForeground(NOTIF_ID, buildNotification("AI 处理", "准备中...", true))
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (processingJob?.isActive != true) {
+            processingJob = scope.launch { runQueue() }
+        }
+        return START_NOT_STICKY
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         scope.cancel()
-        started = false
         super.onDestroy()
     }
 
     private suspend fun runQueue() {
-        // startForegroundService 后 5 秒内必须 startForeground
-        startForeground(NOTIF_ID, buildNotification("AI 处理", "准备中...", true))
+        val summary = queueRunner.run { done, total ->
+            showNotification("AI 处理中", "($done/$total)", true)
+        }
+        if (summary.skippedBusy) return
 
-        if (!cloudClient.isConfigured()) {
-            Log.w(TAG, "cloud API not configured, stop")
-            stopForeground(true)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (!summary.configured) {
             stopSelf()
             return
         }
 
-        var total = repo.getPendingAi().size
-        if (total == 0) {
-            Log.d(TAG, "queue empty")
-            stopForeground(true)
-            stopSelf()
-            return
-        }
-
-        // 发布本次会话进度：UiProcess 总数 + 累计已完成
-        AiProgress.reset(total)
-        var totalDone = 0
-        var stuckRounds = 0
-
-        while (true) {
-            val pending = repo.getPendingAi()
-            if (pending.isEmpty()) break
-
-            var progress = 0
-            for (img in pending.take(10)) {
-                if (!repo.claimAiProcessing(img.id)) continue
-                val path = File(filesDir, img.relativePath).absolutePath
-                val result = cloudClient.processImage(path)
-                if (result != null && result.tags.isNotEmpty()) {
-                    repo.update(
-                        img.copy(
-                            aiStatus = AiStatus.DONE,
-                            aiSource = AiSource.CLOUD,
-                            tags = result.tags,
-                            ocrText = result.ocrText,
-                            aiProcessedAt = System.currentTimeMillis()
-                        )
-                    )
-                    totalDone++
-                    AiProgress.incrementDone()
-                    Log.d(TAG, "done: ${img.fileName} tags=${result.tags}")
-                    showNotification("AI 处理中", "($totalDone/$total)", true)
-                    progress++
-                } else {
-                    // 单张失败放回队列，继续处理其他
-                    repo.update(img.copy(aiStatus = AiStatus.PENDING))
-                    Log.w(TAG, "failed: ${img.fileName}, will retry")
+        if (summary.done > 0 || summary.failed > 0) {
+            val text = buildString {
+                if (summary.done > 0) append("已处理 ${summary.done} 张")
+                if (summary.failed > 0) {
+                    if (isNotEmpty()) append("，")
+                    append("失败 ${summary.failed} 张（可点击重试）")
                 }
             }
-
-            if (progress == 0) {
-                if (stuckRounds >= 1) {
-                    // 连续两轮零进展，放弃剩余
-                    repo.getPendingAi().forEach {
-                        repo.update(it.copy(aiStatus = AiStatus.FAILED))
-                    }
-                    break
-                }
-                stuckRounds++
-                delay(8000)
-            } else {
-                stuckRounds = 0
-            }
+            showNotification("AI 处理完成", text, false)
         }
-
-        stopForeground(true)
-        showNotification(
-            "AI 处理完成",
-            if (totalDone > 0) "已处理 $totalDone 张" else "没有可处理的图片",
-            false
-        )
-        // 本次会话结束：清零进度，主页 chip恢复静态
-        AiProgress.clear()
         stopSelf()
     }
 

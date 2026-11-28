@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
+import com.oliverarcher.clipvault.data.settings.sanitizeSecret
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +19,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 
@@ -28,7 +33,7 @@ private const val TAG = "CloudVlm"
  * 兼容 OpenAI Vision API 格式：
  * POST {apiUrl}/v1/chat/completions
  *
- * 图片处理：长边缩放到 1568px 以内 → JPEG 85 → base64 data URI。
+ * 图片处理：长边缩放到 2048px 以内 → JPEG 85 → base64 data URI。
  * 输出解析：要求模型返回严格 JSON {tags, ocr_text}，容错处理 markdown 代码块包裹。
  */
 @Singleton
@@ -45,7 +50,15 @@ class CloudVlmClient {
         val ocrText: String?
     )
 
+    sealed class ProcessOutcome {
+        data class Success(val tags: List<String>, val ocrText: String?) : ProcessOutcome()
+        data class Failure(val reason: String, val retryable: Boolean) : ProcessOutcome()
+    }
+
+    @Volatile
     private var config: Config? = null
+
+    private val initialized = CompletableDeferred<Unit>()
 
     private val _configured = MutableStateFlow(false)
     val configured: StateFlow<Boolean> = _configured.asStateFlow()
@@ -56,41 +69,88 @@ class CloudVlmClient {
         .build()
 
     fun configure(apiUrl: String, apiKey: String, model: String) {
-        val endpoint = buildEndpoint(apiUrl)
-        val key = apiKey.trim()
+        val trimmedUrl = apiUrl.trim()
+        val key = sanitizeSecret(apiKey)
         val m = model.trim()
+        val endpoint = if (trimmedUrl.isBlank()) "" else buildEndpoint(trimmedUrl)
         if (endpoint.isBlank() || key.isBlank() || m.isBlank()) {
-            // 不完全配置：清除状态，避免服务跑去打空 url / 拿个 "default" 模型名
             config = null
             _configured.value = false
-            Log.d(TAG, "configure skipped (empty endpoint/key/model)")
+            initialized.complete(Unit)
+            Log.d(TAG, "configure cleared (empty endpoint/key/model)")
             return
         }
         config = Config(endpoint, key, m)
         _configured.value = true
+        initialized.complete(Unit)
         Log.d(TAG, "configured: ${config?.apiUrl} model=${config?.model}")
+    }
+
+    suspend fun awaitInitialized() {
+        initialized.await()
     }
 
     fun isConfigured(): Boolean = config != null
 
     /**
-     * 调用云端 API 处理单张图片。
-     * @return tags + ocr_text，失败返回 null
+     * 测试连通性：复用 OkHttpClient 与 JSONObject，避免手工拼串与密钥未清洗问题。
      */
-    suspend fun processImage(imagePath: String): VlmResult? = withContext(Dispatchers.IO) {
-        val cfg = config ?: run {
-            Log.w(TAG, "not configured")
-            return@withContext null
-        }
-        try {
-            val dataUri = toDataUri(imagePath) ?: run {
-                Log.w(TAG, "image unreadable: $imagePath")
-                return@withContext null
+    suspend fun testConnection(apiUrl: String, apiKey: String, model: String): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            val trimmedUrl = apiUrl.trim()
+            if (trimmedUrl.isBlank()) return@withContext false to "请填写 API 地址"
+            val key = sanitizeSecret(apiKey)
+            val m = model.trim().ifBlank { "test" }
+            val endpoint = buildEndpoint(trimmedUrl)
+            try {
+                val body = JSONObject().apply {
+                    put("model", m)
+                    put(
+                        "messages",
+                        JSONArray().put(
+                            JSONObject().apply {
+                                put("role", "user")
+                                put("content", "hi")
+                            }
+                        )
+                    )
+                    put("max_tokens", 1)
+                }.toString()
+
+                val request = Request.Builder()
+                    .url("$endpoint/chat/completions")
+                    .header("Authorization", "Bearer $key")
+                    .post(body.toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                client.newCall(request).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        true to "连接成功 (HTTP ${resp.code})"
+                    } else {
+                        false to "连接失败 (${classifyHttpCode(resp.code)})"
+                    }
+                }
+            } catch (e: SocketTimeoutException) {
+                false to "连接超时"
+            } catch (e: UnknownHostException) {
+                false to "无法解析域名"
+            } catch (e: Exception) {
+                false to "错误: ${e.message ?: "未知"}"
             }
+        }
+
+    /**
+     * 调用云端 API 处理单张图片，返回结构化结果或可重试性明确的失败原因。
+     */
+    suspend fun processImage(imagePath: String): ProcessOutcome = withContext(Dispatchers.IO) {
+        val cfg = config ?: return@withContext ProcessOutcome.Failure("云端 API 未配置", retryable = false)
+        try {
+            val dataUri = toDataUri(imagePath)
+                ?: return@withContext ProcessOutcome.Failure("图片文件不可读", retryable = false)
 
             val body = JSONObject().apply {
                 put("model", cfg.model)
-                put("max_tokens", 2000)
+                put("max_tokens", 4096)
                 put("temperature", 0.2)
                 // qwen3 思考模型：禁用思考链。OpenAI 兼容层里标准走 chat_template_kwargs
                 put(
@@ -126,71 +186,130 @@ class CloudVlmClient {
 
             client.newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    Log.w(TAG, "HTTP ${resp.code}")
-                    return@withContext null
+                    val code = resp.code
+                    val retryable = code == 429 || code >= 500
+                    Log.w(TAG, "HTTP $code")
+                    return@withContext ProcessOutcome.Failure(classifyHttpCode(code), retryable = retryable)
                 }
                 val respBody = resp.body?.string()
-                if (respBody == null) return@withContext null
+                    ?: return@withContext ProcessOutcome.Failure("服务端返回空响应", retryable = true)
                 Log.d(TAG, "response: ${respBody.take(300)}")
-                parseVlmResponse(respBody)
+                val parsed = parseVlmResponse(respBody)
+                if (parsed == null || parsed.tags.isEmpty()) {
+                    return@withContext ProcessOutcome.Failure("模型返回格式异常或无有效标签", retryable = true)
+                }
+                ProcessOutcome.Success(parsed.tags, parsed.ocrText)
             }
+        } catch (e: SocketTimeoutException) {
+            Log.e(TAG, "processImage timeout", e)
+            ProcessOutcome.Failure("请求超时", retryable = true)
+        } catch (e: UnknownHostException) {
+            Log.e(TAG, "processImage unknown host", e)
+            ProcessOutcome.Failure("无法连接服务器", retryable = true)
+        } catch (e: IOException) {
+            Log.e(TAG, "processImage IO error", e)
+            ProcessOutcome.Failure("网络异常：${e.message ?: "连接中断"}", retryable = true)
         } catch (e: Exception) {
             Log.e(TAG, "processImage failed", e)
-            null
+            ProcessOutcome.Failure(e.message ?: "未知错误", retryable = true)
         }
     }
 
-    private fun parseVlmResponse(json: String): VlmResult? {
+    internal fun parseVlmResponse(json: String): VlmResult? {
         return try {
             val msg = JSONObject(json)
                 .getJSONArray("choices")
                 .getJSONObject(0)
                 .getJSONObject("message")
-            // 兼容路径：qwen3 思考模型可能 content=null、答案在 reasoning；
-            // 服务端也可能走 enable_thinking=false 后 content 有值
-            val content = msg.optString("content").ifEmpty { msg.optString("reasoning") }
-            // 思考模型 output_tokens 超出 max_tokens 时整个 content 会被 reasoning 占满
-            // → content 是冗长的"思考过程"而没有最终 JSON；此时从 reasoning 末尾抢 JSON
-            var s = content.trim()
-            // 去掉 markdown 代码块包裹
-            if (s.startsWith("```")) {
-                s = s.removePrefix("```json").removePrefix("```")
-                val nl = s.indexOf('\n')
-                if (nl >= 0) s = s.substring(nl + 1)
-                val lastTriple = s.lastIndexOf("```")
-                if (lastTriple >= 0) s = s.substring(0, lastTriple)
+            val contentRaw = nonNullText(msg.optString("content"))
+            val reasoningRaw = nonNullText(msg.optString("reasoning_content"))
+                ?: nonNullText(msg.optString("reasoning"))
+            val content = contentRaw ?: reasoningRaw.orEmpty()
+            var s = stripMarkdownFence(content.trim())
+            extractLastJsonObject(s)?.let { candidate ->
+                parseModelJson(candidate)?.let { return it }
             }
-            // 先从整个串里定位最近一个完整 JSON 对象
-            val start = s.indexOf('{')
-            val end = s.lastIndexOf('}')
-            if (start < 0 || end <= start) {
-                // 思考串太长 + 被 max_tokens 截断，JSON 可能不闭合；rescue tags 数组
-                val tags = rescueTags(s)
-                if (tags != null) return tags
-                Log.w(TAG, "no complete JSON in response (truncated?)")
-                return null
+            // content 非空但解析失败时，再兜底尝试从 reasoning_content / reasoning 提取
+            if (contentRaw != null && reasoningRaw != null) {
+                val r = stripMarkdownFence(reasoningRaw.trim())
+                extractLastJsonObject(r)?.let { candidate ->
+                    parseModelJson(candidate)?.let { return it }
+                }
+                rescueTags(r)?.let { return it }
             }
-            parseModelJson(s.substring(start, end + 1))
+            val tags = rescueTags(s)
+            if (tags != null) return tags
+            Log.w(
+                TAG,
+                "no complete JSON in response: contentLen=${contentRaw?.length ?: 0}, reasoningLen=${reasoningRaw?.length ?: 0}, tail=${s.takeLast(200)}"
+            )
+            null
         } catch (e: Exception) {
             Log.e(TAG, "parse response failed", e)
             null
         }
     }
 
+    private fun nonNullText(value: String?): String? =
+        value?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+
+    private fun stripMarkdownFence(raw: String): String {
+        var s = raw
+        if (s.startsWith("```")) {
+            s = s.removePrefix("```json").removePrefix("```")
+            val nl = s.indexOf('\n')
+            if (nl >= 0) s = s.substring(nl + 1)
+            val lastTriple = s.lastIndexOf("```")
+            if (lastTriple >= 0) s = s.substring(0, lastTriple)
+        }
+        return s.trim()
+    }
+
+    /**
+     * 从文本末尾反向匹配最外层完整 JSON 对象，避免思考文本前面提到的示例 `{...}` 干扰。
+     */
+    private fun extractLastJsonObject(text: String): String? {
+        val end = text.lastIndexOf('}')
+        if (end < 0) return null
+        var depth = 0
+        var inString = false
+        for (i in end downTo 0) {
+            val c = text[i]
+            if (c == '"') {
+                var backslashes = 0
+                var j = i - 1
+                while (j >= 0 && text[j] == '\\') {
+                    backslashes++
+                    j--
+                }
+                if (backslashes % 2 == 0) {
+                    inString = !inString
+                }
+                continue
+            }
+            if (!inString) {
+                if (c == '}') depth++
+                else if (c == '{') {
+                    depth--
+                    if (depth == 0) return text.substring(i, end + 1)
+                }
+            }
+        }
+        val start = text.indexOf('{')
+        return if (start in 0 until end) text.substring(start, end + 1) else null
+    }
+
     private fun parseModelJson(raw: String): VlmResult? {
-        // 第一遍：原样解析
         try {
             return extractFromJson(raw)
         } catch (_: Exception) {
         }
-        // 第二遍：模型常在字符串值里输出真实换行/制表符（非法 JSON 控制字符），替换成空格重试
         val sanitized = raw.replace(Regex("[\\x00-\\x1F]"), " ")
         try {
             return extractFromJson(sanitized)
         } catch (e: Exception) {
             Log.e(TAG, "parse sanitized json failed", e)
         }
-        // 第三遍：JSON 被截断，救 tags 数组（tags 在 ocr_text 前面，通常完整）
         val tags = rescueTags(raw)
         if (tags != null) return tags
         Log.e(TAG, "all parse passes failed")
@@ -200,7 +319,10 @@ class CloudVlmClient {
     private fun rescueTags(raw: String): VlmResult? {
         val m = Regex("\"tags\"\\s*:\\s*\\[(.*?)\\]", RegexOption.DOT_MATCHES_ALL).find(raw)
         if (m == null) return null
-        val tags = Regex("\"([^\"]*)\"").findAll(m.groupValues[1]).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
+        val tags = Regex("\"([^\"]*)\"").findAll(m.groupValues[1])
+            .map { it.groupValues[1].trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
         return if (tags.isEmpty()) null else VlmResult(tags, null)
     }
 
@@ -219,7 +341,7 @@ class CloudVlmClient {
         val file = File(path)
         if (!file.exists()) return null
         return try {
-            val bitmap = downscale(file, MAX_EDGE)
+            val bitmap = downscale(file, MAX_EDGE) ?: return null
             val out = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
             bitmap.recycle()
@@ -232,18 +354,27 @@ class CloudVlmClient {
         }
     }
 
-    private fun downscale(file: File, maxEdge: Int): Bitmap {
+    private fun downscale(file: File, maxEdge: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
-        var sample = 1
         val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        if (maxDim <= 0) return null
+        var sample = 1
         while (maxDim / sample > maxEdge) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         return BitmapFactory.decodeFile(file.absolutePath, opts)
     }
 
+    private fun classifyHttpCode(code: Int): String = when (code) {
+        401, 403 -> "认证失败 (HTTP $code)，请检查 API Key"
+        404 -> "接口或模型不存在 (HTTP 404)"
+        429 -> "请求过于频繁 (HTTP 429)"
+        in 500..599 -> "服务端错误 (HTTP $code)"
+        else -> "HTTP $code"
+    }
+
     companion object {
-        // 控 payload 不超中转站限制（base64 后约 3MB），同时保留足够分辫率供 2.5~8x 放大不糊
+        // 控 payload 不超中转站限制（base64 后约 3MB），同时保留足够分辨率供 2.5~8x 放大不糊
         private const val MAX_EDGE = 2048
 
         /**

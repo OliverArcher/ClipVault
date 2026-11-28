@@ -3,7 +3,6 @@ package com.oliverarcher.clipvault.data.settings
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -43,16 +42,12 @@ class SettingsRepository @Inject constructor(
     val cloudApiKey: Flow<String> = context.dataStore.data.map { it[KEY_CLOUD_API_KEY] ?: "" }
     val cloudModel: Flow<String> = context.dataStore.data.map { it[KEY_CLOUD_MODEL] ?: "" }
 
-    // 端侧模型
-    val localModelPath: Flow<String> = context.dataStore.data.map { it[KEY_LOCAL_MODEL_PATH] ?: "" }
-
     suspend fun setWebDavUrl(v: String) { context.dataStore.edit { it[KEY_WEBDAV_URL] = v.trim() } }
     suspend fun setWebDavUser(v: String) { context.dataStore.edit { it[KEY_WEBDAV_USER] = v.trim() } }
     suspend fun setWebDavPassword(v: String) { context.dataStore.edit { it[KEY_WEBDAV_PASSWORD] = sanitizeSecret(v) } }
     suspend fun setCloudApiUrl(v: String) { context.dataStore.edit { it[KEY_CLOUD_API_URL] = v.trim() } }
     suspend fun setCloudApiKey(v: String) { context.dataStore.edit { it[KEY_CLOUD_API_KEY] = sanitizeSecret(v) } }
     suspend fun setCloudModel(v: String) { context.dataStore.edit { it[KEY_CLOUD_MODEL] = v.trim() } }
-    suspend fun setLocalModelPath(v: String) { context.dataStore.edit { it[KEY_LOCAL_MODEL_PATH] = v.trim() } }
 
     companion object {
         private val KEY_WEBDAV_URL = stringPreferencesKey("webdav_url")
@@ -61,6 +56,5 @@ class SettingsRepository @Inject constructor(
         private val KEY_CLOUD_API_URL = stringPreferencesKey("cloud_api_url")
         private val KEY_CLOUD_API_KEY = stringPreferencesKey("cloud_api_key")
         private val KEY_CLOUD_MODEL = stringPreferencesKey("cloud_model")
-        private val KEY_LOCAL_MODEL_PATH = stringPreferencesKey("local_model_path")
     }
 }

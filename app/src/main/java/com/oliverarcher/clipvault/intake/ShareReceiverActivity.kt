@@ -22,17 +22,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.oliverarcher.clipvault.ai.AiProcessingService
-import com.oliverarcher.clipvault.data.model.AiStatus
-import com.oliverarcher.clipvault.data.model.CollectedImage
-import com.oliverarcher.clipvault.data.model.SyncStatus
 import com.oliverarcher.clipvault.data.repository.ImageRepository
 import com.oliverarcher.clipvault.ui.theme.ClipVaultTheme
 import com.oliverarcher.clipvault.util.FileUtils
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.util.UUID
 import javax.inject.Inject
 
 private const val TAG = "ShareReceiver"
@@ -43,13 +37,16 @@ class ShareReceiverActivity : ComponentActivity() {
     @Inject
     lateinit var repo: ImageRepository
 
+    @Inject
+    lateinit var imageImporter: ImageImporter
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Log.d(TAG, "onCreate: action=${intent?.action} callingPackage=$callingPackage")
 
         val sourcePackage = callingPackage
         val imageUris = resolveImageUris(intent)
-        Log.d(TAG, "onCreate: resolved ${imageUris.size} URIs: $imageUris")
+        Log.d(TAG, "onCreate: resolved ${imageUris.size} URIs")
 
         setContent {
             ClipVaultTheme {
@@ -58,7 +55,7 @@ class ShareReceiverActivity : ComponentActivity() {
                         imageUris = imageUris,
                         sourcePackage = sourcePackage,
                         repo = repo,
-                        context = this@ShareReceiverActivity,
+                        imageImporter = imageImporter,
                         contentResolver = contentResolver,
                         onFinish = { savedCount, message ->
                             Log.d(TAG, "onFinish: savedCount=$savedCount message=$message")
@@ -74,16 +71,11 @@ class ShareReceiverActivity : ComponentActivity() {
 
     private fun resolveImageUris(intent: Intent): List<Uri> {
         return when (intent.action) {
-            Intent.ACTION_SEND -> {
-                val uri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                Log.d(TAG, "ACTION_SEND uri=$uri")
-                listOfNotNull(uri)
-            }
-            Intent.ACTION_SEND_MULTIPLE -> {
-                val uris = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java) ?: emptyList()
-                Log.d(TAG, "ACTION_SEND_MULTIPLE count=${uris.size}")
-                uris
-            }
+            Intent.ACTION_SEND -> listOfNotNull(
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            )
+            Intent.ACTION_SEND_MULTIPLE ->
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java) ?: emptyList()
             else -> {
                 Log.w(TAG, "Unknown action: ${intent.action}")
                 emptyList()
@@ -97,15 +89,13 @@ private fun ShareReceiverContent(
     imageUris: List<Uri>,
     sourcePackage: String?,
     repo: ImageRepository,
-    context: android.content.Context,
+    imageImporter: ImageImporter,
     contentResolver: ContentResolver,
     onFinish: (savedCount: Int, message: String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
 
     var savedCount by remember { mutableIntStateOf(0) }
-    var dupCount by remember { mutableIntStateOf(0) }
-    var sourceUrisToDelete by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var savedImageIds by remember { mutableStateOf<List<String>>(emptyList()) }
 
     val deleteLauncher = rememberLauncherForActivityResult(
@@ -133,82 +123,22 @@ private fun ShareReceiverContent(
             return@LaunchedEffect
         }
 
-        var count = 0
-        var dups = 0
-        val toDelete = mutableListOf<Uri>()
-        val imageIds = mutableListOf<String>()
+        val result = imageImporter.importUris(
+            uris = imageUris,
+            sourcePackage = sourcePackage,
+            resolver = contentResolver
+        )
+        savedCount = result.saved
+        savedImageIds = result.savedIds
 
-        withContext(Dispatchers.IO) {
-            for (uri in imageUris) {
-                try {
-                    Log.d(TAG, "Processing URI: $uri")
-                    val hash = FileUtils.calculateHash(contentResolver, uri)
-                    if (hash == null) {
-                        Log.e(TAG, "Failed to calculate hash")
-                        continue
-                    }
-
-                    if (repo.findByHash(hash) != null) {
-                        Log.d(TAG, "Duplicate, skipping")
-                        dups++
-                        continue
-                    }
-
-                    val saved = FileUtils.copyToStorage(context, contentResolver, uri, hash)
-                    if (saved == null) {
-                        Log.e(TAG, "Failed to copy to storage")
-                        continue
-                    }
-                    Log.d(TAG, "Saved: ${saved.fileName}")
-
-                    val originalName = FileUtils.getOriginalName(contentResolver, uri)
-
-                    val image = CollectedImage(
-                        id = UUID.randomUUID().toString(),
-                        fileName = saved.fileName,
-                        relativePath = saved.relativePath,
-                        fileHash = hash,
-                        mimeType = saved.mimeType,
-                        collectedAt = System.currentTimeMillis(),
-                        sourcePackage = sourcePackage,
-                        sourceDeleted = false,
-                        originalName = originalName,
-                        syncStatus = SyncStatus.LOCAL_ONLY,
-                        lastSyncedAt = null,
-                        aiStatus = AiStatus.PENDING,
-                        aiSource = null,
-                        tags = emptyList(),
-                        ocrText = null,
-                        aiProcessedAt = null,
-                    )
-                    repo.insert(image)
-                    imageIds.add(image.id)
-                    count++
-
-                    if (FileUtils.isFromMediaStore(uri)) {
-                        toDelete.add(uri)
-                    }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error processing URI", e)
-                }
-            }
-        }
-
-        savedCount = count
-        dupCount = dups
-        savedImageIds = imageIds
-        sourceUrisToDelete = toDelete
-
-        if (toDelete.isNotEmpty()) {
-            val intentSender = FileUtils.createDeleteRequest(contentResolver, toDelete)
+        if (result.mediaStoreUris.isNotEmpty()) {
+            val intentSender = FileUtils.createDeleteRequest(contentResolver, result.mediaStoreUris)
             if (intentSender != null) {
                 deleteLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
-            } else {
-                onFinish(count, buildMessage(count, dups))
+                return@LaunchedEffect
             }
-        } else {
-            onFinish(count, buildMessage(count, dups))
         }
+        onFinish(result.saved, buildMessage(result.saved, result.duplicates))
     }
 }
 

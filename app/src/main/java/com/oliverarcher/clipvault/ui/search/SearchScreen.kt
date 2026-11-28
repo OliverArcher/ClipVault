@@ -25,7 +25,7 @@ import java.io.File
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchScreen(
-    onImageClick: (String) -> Unit,
+    onImageClick: (imageId: String, isPrivate: Boolean) -> Unit,
     onBack: () -> Unit,
     viewModel: SearchViewModel = hiltViewModel()
 ) {
@@ -109,7 +109,7 @@ fun SearchScreen(
                         modifier = Modifier
                             .aspectRatio(1f)
                             .fillMaxSize()
-                            .clickable { onImageClick(image.id) }
+                            .clickable { onImageClick(image.id, image.isPrivate) }
                     )
                 }
             }
